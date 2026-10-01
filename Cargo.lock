@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "actixutils"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "actix-web",
  "anyhow",
@@ -719,9 +719,9 @@ dependencies = [
 
 [[package]]
 name = "ferrumec"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d81c697c16c51621a03a4c00872bcf5c4f30cbeb8afcccc0b18248feb3013485"
+checksum = "fcebbd040de9c01106fdca92b9152c900aac51161ef2cad8c337f2fdf75732c8"
 dependencies = [
  "actix-web",
  "async-trait",

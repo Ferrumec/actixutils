@@ -93,9 +93,7 @@ mod error;
 mod middleware;
 #[allow(clippy::module_inception)]
 mod permission;
-mod principal;
 
 pub use error::PermissionError;
-pub use middleware::Permissions;
+pub use middleware::{Authority, Permissions};
 pub use permission::{Permission, PermissionSet};
-pub use principal::Principal;

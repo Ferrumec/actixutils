@@ -62,7 +62,7 @@ pub use fns::{authority, identity};
 pub use idempotency::Idempotency;
 pub use pagination::{Pagination, PaginationMiddleware};
 pub use path_params::PathParams;
-pub use permission::{Permission, PermissionError, PermissionSet, Permissions, Principal};
+pub use permission::{Authority, Permission, PermissionError, PermissionSet, Permissions};
 pub use rate_limiter::RateLimiter;
 pub use request_id::{RequestId, RequestIdStr};
 pub use required_session::RequiredSession;

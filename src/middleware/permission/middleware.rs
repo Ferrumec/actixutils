@@ -1,45 +1,46 @@
-use std::future::{Future, Ready, ready};
-use std::marker::PhantomData;
-use std::pin::Pin;
-use std::rc::Rc;
-use std::sync::Arc;
-
+use actix_web::HttpMessage;
 use actix_web::body::{BoxBody, MessageBody};
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
 use actix_web::{Error, HttpResponse};
+use std::future::{Future, Ready, ready};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use ferrumec::Store;
 use uuid::Uuid;
 
 use super::permission::PermissionSet;
-use super::principal::{Authority, Principal};
 
-pub struct Permissions<P> {
+pub struct Permissions {
     permission_set: Arc<PermissionSet>,
     store: Arc<dyn Store<Uuid, Authority>>,
-    _phantom: PhantomData<P>,
 }
 
-impl<P> Permissions<P> {
+#[derive(Clone)]
+pub struct Authority {
+    pub(crate) namespace: String,
+    pub(crate) role: u128,
+}
+
+impl Permissions {
     pub fn new(permission_set: PermissionSet, store: Arc<dyn Store<Uuid, Authority>>) -> Self {
         Self {
             permission_set: Arc::new(permission_set),
             store,
-            _phantom: PhantomData,
         }
     }
 }
 
-impl<P, S, B> Transform<S, ServiceRequest> for Permissions<P>
+impl<S, B> Transform<S, ServiceRequest> for Permissions
 where
-    P: Principal,
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error> + 'static,
     B: MessageBody + 'static,
 {
     type Response = ServiceResponse<BoxBody>;
     type Error = Error;
     type InitError = ();
-    type Transform = PermissionsMiddleware<P, S>;
+    type Transform = PermissionsMiddleware<S>;
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
@@ -47,21 +48,18 @@ where
             service: Rc::new(service),
             store: Arc::clone(&self.store),
             permission_set: Arc::clone(&self.permission_set),
-            _phantom: PhantomData,
         }))
     }
 }
 
-pub struct PermissionsMiddleware<P, S> {
+pub struct PermissionsMiddleware<S> {
     service: Rc<S>,
     permission_set: Arc<PermissionSet>,
     store: Arc<dyn Store<Uuid, Authority>>,
-    _phantom: PhantomData<P>,
 }
 
-impl<P, S, B> Service<ServiceRequest> for PermissionsMiddleware<P, S>
+impl<S, B> Service<ServiceRequest> for PermissionsMiddleware<S>
 where
-    P: Principal,
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error> + 'static,
     S::Future: 'static,
     B: MessageBody + 'static,
@@ -121,6 +119,8 @@ where
                     return Ok(req.into_response(HttpResponse::InternalServerError().finish()));
                 }
             };
+
+            req.extensions_mut().insert(authority.clone());
 
             let role = authority.role;
 

@@ -39,6 +39,11 @@ pub trait Principal: 'static {
     fn role(&self) -> u128;
 }
 
+pub struct Authority {
+    pub(crate) namespace: String,
+    pub(crate) role: u128,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

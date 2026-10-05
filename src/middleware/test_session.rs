@@ -1,7 +1,7 @@
-use ferrumec::Store;
 use crate::extractors::Session;
 use crate::middleware::SessionMiddleware;
 use actix_web::{App, HttpResponse, Responder, test, web};
+use ferrumec::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;

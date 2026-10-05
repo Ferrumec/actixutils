@@ -35,13 +35,13 @@ use actix_web::{
     Error,
     dev::{Service, ServiceRequest, ServiceResponse, Transform},
 };
+use ferrumec::EventStream;
 use futures_util::future::LocalBoxFuture;
 use std::future::{Ready, ready};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context as Ctx, Poll};
-use ferrumec::EventStream;
 use uuid::Uuid;
 
 /// Middleware factory that constructs a [`Context`] for each request.

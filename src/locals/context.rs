@@ -6,8 +6,8 @@
 //! function signature. It is built and inserted into the request extensions by
 //! [`ReadContext<T>`](crate::middleware::ReadContext).
 
-use std::sync::Arc;
 use ferrumec::{Event, EventStream, EventType};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A request-scoped event publishing context.

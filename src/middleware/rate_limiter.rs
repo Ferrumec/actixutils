@@ -40,13 +40,13 @@
 //! );
 //! ```
 
-use ferrumec::Store;
 use crate::locals::rate_limiter::GetId;
 use actix_web::{
     Error, FromRequest, HttpResponse,
     body::EitherBody,
     dev::{Service, ServiceRequest, ServiceResponse, Transform},
 };
+use ferrumec::Store;
 use std::{
     collections::VecDeque,
     future::{Ready, ready},

@@ -32,8 +32,8 @@ use actix_web::{
     error,
 };
 
-use ferrumec::Store;
 use crate::extractors::Session;
+use ferrumec::Store;
 use futures_util::future::LocalBoxFuture;
 use std::{
     future::{Ready, ready},

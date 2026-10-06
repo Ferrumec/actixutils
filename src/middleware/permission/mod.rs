@@ -86,8 +86,6 @@
 //! }
 //! ```
 
-#![warn(missing_docs)]
-#![warn(rust_2018_idioms)]
 
 mod error;
 mod middleware;

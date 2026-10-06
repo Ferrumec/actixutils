@@ -1,6 +1,6 @@
 [package]
 name = "actixutils"
-version = "0.7.1"
+version = "0.8.0-a"
 edition = "2024"
 description = "Reusable middleware and request utilities for Actix Web"
 license = "MIT"

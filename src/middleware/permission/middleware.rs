@@ -12,15 +12,19 @@ use uuid::Uuid;
 
 use super::permission::PermissionSet;
 
+#[derive(Clone)]
 pub struct Permissions {
     permission_set: Arc<PermissionSet>,
     store: Arc<dyn Store<Uuid, Authority>>,
 }
 
-#[derive(Clone)]
+use serde::{Serialize,Deserialize};
+
+#[derive(Clone,Serialize,Deserialize)]
 pub struct Authority {
-    pub(crate) namespace: String,
-    pub(crate) role: u128,
+    pub user: Uuid,
+    pub namespace: Uuid,
+    pub role: u128,
 }
 
 impl Permissions {

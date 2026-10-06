@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
+use std::error::Error;
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 struct TestSession {
@@ -50,6 +51,10 @@ impl Store<Uuid, TestSession> for MockStore {
         let mut map = self.inner.write().await;
         map.remove(session_id);
         Ok(())
+    }
+    
+    async fn clear(&self, ) -> Result<(), Box<dyn Error>> {
+          Ok(())
     }
 }
 

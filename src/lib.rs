@@ -72,12 +72,19 @@
 
 #[macro_export]
 macro_rules! filters {
+    // filters!(name, age)
+    ( $( $k:ident ),* $(,)? ) => {
+        &actixutils::Filters::from(
+            ::std::collections::HashMap::from([
+                $( (stringify!($k), $k) ),*
+            ])
+        )
+    };
+    // filters!("name" => name)
     ( $( $k:expr => $v:expr ),* $(,)? ) => {
         &actixutils::Filters::from(::std::collections::HashMap::from([$( ($k, $v) ),*]))
     };
-    ( $vec:expr ) => {
-        &actixutils::Filters::from($vec.into_iter().collect::<::std::collections::HashMap<_, _>>())
-    };
+    
 }
 
 pub mod extractors;

@@ -126,6 +126,9 @@ impl Store<String, CachedResponse> for MemoryCache {
         self.entries.write().await.remove(key);
         Ok(())
     }
+    async fn clear(&self, ) -> Result<(), Box<dyn Error>> {
+          Ok(())
+    }
 }
 fn cache_key(req: &ServiceRequest) -> String {
     let host = req.connection_info().host().to_string();

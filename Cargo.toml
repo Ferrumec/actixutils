@@ -33,7 +33,7 @@ tracing = "0.1.44"
 uuid = { version = "1.23.1", features = ["serde", "v4"] }
 futures = "0.3.33"
 ipnet = "2.12.1"
-ferrumec = "0.4"
+ferrumec = "0.5"
 
 [features]
 jwt = ["jsonwebtoken"]

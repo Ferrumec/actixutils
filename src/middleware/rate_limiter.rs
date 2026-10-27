@@ -10,6 +10,13 @@
 //! When the limit is exceeded the middleware returns `429 Too Many Requests`
 //! immediately, without invoking downstream handlers.
 //!
+//! If the identity extractor *fails* (for example no valid token, or
+//! [`ClientIp`](crate::extractors::ClientIp) without its middleware), the request is
+//! **not** rejected: it passes through unlimited. Pair the limiter with something that
+//! rejects unidentified requests if you need that. Reads and writes to the store are
+//! two separate steps, so concurrent requests from one identity can slightly overshoot
+//! the limit.
+//!
 //! Timestamp tracking is delegated to a pluggable [`Store`], keyed by
 //! `T::Id` and storing a `VecDeque<Instant>` of recent request times per
 //! identity; old timestamps are pruned lazily on each request. An in-memory
@@ -27,12 +34,14 @@
 //! use uuid::Uuid;
 //!
 //! // Implement GetId for the extractor type you want to key on
+//! // (In your own crate, wrap the extractor in a local type: the orphan rule forbids
+//! // implementing this trait for `Auth<Identity>` outside actixutils.)
 //! impl actixutils::locals::rate_limiter::GetId for Auth<Identity> {
 //!     type Id = Uuid;
 //!     fn id(&self) -> Uuid { self.0.sub }
 //! }
 //!
-//! let store = Arc::new(my_store()); // any impl of `locals::Store<Uuid, VecDeque<Instant>>`
+//! let store = Arc::new(my_store()); // any impl of `ferrumec::Store<Uuid, VecDeque<Instant>>`
 //!
 //! App::new().service(
 //!     web::scope("/api")

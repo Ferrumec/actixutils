@@ -1,13 +1,18 @@
-//! Cookie-based, server-side session storage.
+//! Cookie-based, server-side session storage for sessions that must already exist.
 //!
-//! This is the crate's built-in session mechanism: [`RequiredSession`] resolves a
-//! session cookie to a value of type `T` on each request, exposes it to handlers via
-//! the [`Session<T>`] extractor, and persists any changes back to a caller-supplied
-//! [`Store`](ferrumec::Store) after the response is produced.
+//! [`RequiredSession`] resolves a session cookie to a value of type `T` on each request,
+//! exposes it to handlers via the [`Session<T>`](crate::extractors::Session) and
+//! [`ReadSession<T>`](crate::extractors::ReadSession) extractors, and persists any changes back
+//! to a caller-supplied [`Store`](ferrumec::Store) after the response is produced.
+//!
+//! Unlike [`SessionMiddleware`](super::SessionMiddleware), it never creates a session or sets
+//! a cookie, and `T` only needs `Clone`. Create sessions yourself (for example in a login
+//! handler) and store them under a `Uuid` that you put in the cookie.
 //!
 //! # Example
 //! ```ignore
-//! use actixutils::middleware::{Session, RequiredSession};
+//! use actixutils::extractors::Session;
+//! use actixutils::middleware::RequiredSession;
 //! use actix_web::{web, App, HttpResponse};
 //! use std::sync::Arc;
 //!

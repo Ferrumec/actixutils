@@ -68,7 +68,12 @@ impl RS256Signer {
     ///
     /// # Arguments
     /// * `private_key` — PEM-encoded RSA private key (PKCS#8 or traditional format).
-    /// * `aud`         — Audience claim embedded in every signed token.
+    /// * `aud`         — Intended audience (see the note below).
+    ///
+    /// Note the argument order is the reverse of [`HS256Signer::new`](crate::locals::HS256Signer::new)
+    /// (`aud` first there). The audience is accepted for symmetry with the validator;
+    /// the signer does not embed it, so put it in the claims you sign (e.g.
+    /// [`Identity::aud`](crate::locals::Identity::aud)).
     ///
     /// # Panics
     /// Panics if `private_key` is not a valid RSA PEM string.

@@ -22,7 +22,9 @@ struct PublicKey {
 /// function is called.
 ///
 /// # Panics
-/// Panics if the `validate.key` environment variable is not set.
+/// Panics if the `validate.key` environment variable is not set. The name contains a dot,
+/// which most shells won't let you `export`; set it with `env 'validate.key=...' ./app` or your
+/// process manager.
 ///
 /// # Example
 /// ```rust,no_run

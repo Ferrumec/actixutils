@@ -12,7 +12,7 @@
 //! ## Store contract
 //!
 //! You must supply a concrete [`IdempotencyStore`] implementation.  The middleware
-//! communicates with it through three operations:
+//! communicates with it through four operations:
 //!
 //! * [`acquire`](IdempotencyStore::acquire) — atomically reserves a key. Returns
 //!   `true` if the caller now owns execution, `false` if the key already existed.
@@ -20,6 +20,16 @@
 //! * [`release`](IdempotencyStore::release) — removes an in-progress reservation on
 //!   error.
 //! * [`get`](IdempotencyStore::get) — retrieves the current state of a key.
+//!
+//! ## Behaviour
+//!
+//! * Requests without the header pass through untouched.
+//! * A repeat while the first request is still running gets `409 Conflict`.
+//! * Every completed response is cached, including 4xx and 5xx, so a retry after a failure
+//!   needs a new key. Response headers that are not valid UTF-8 are not cached.
+//! * The key is used as-is. It is not scoped to a user or route, so clients should send
+//!   unguessable keys (e.g. UUIDs).
+//! * If the handler returns an error the reservation is released, so the key can be retried.
 //!
 //! # Example
 //! ```rust,no_run

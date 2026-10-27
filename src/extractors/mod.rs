@@ -2,12 +2,17 @@
 //!
 //! | Extractor | What it does |
 //! |---|---|
-//! | [`Jwt<T>`] | Validates a Bearer JWT (or reuses claims already set by [`middleware::Auth`](crate::middleware::Auth)) and yields `T` |
+//! | [`Jwt<T>`] *(feature `jwt`)* | Validates a Bearer JWT (or reuses claims already set by [`middleware::Auth`](crate::middleware::Auth)) and yields `T` |
+//! | [`Session<T>`] | Read/write handle to the current request's session; `write()` marks it for saving |
+//! | [`ReadSession<T>`] | Owned read-only guard over the current session, dereferencing to `T` |
+//! | [`ClientIp`] | The client IP resolved by [`ClientIpMiddleware`](crate::middleware::ClientIpMiddleware) |
 //! | [`Filters`] | Collects arbitrary `?field=value` query-string pairs into a `HashMap` |
 //!
-//! The cookie-based [`Session<T>`](crate::middleware::Session) extractor lives in
-//! [`crate::middleware`] instead of here, since it is only usable once
-//! [`SessionMiddleware`](crate::middleware::SessionMiddleware) has populated the request.
+//! [`Session<T>`] and [`ReadSession<T>`] only work once a session middleware
+//! ([`SessionMiddleware`](crate::middleware::SessionMiddleware) or
+//! [`RequiredSession`](crate::middleware::RequiredSession)) has populated the request; without one they
+//! fail with `500 Internal Server Error`. [`ClientIp`] likewise needs
+//! `ClientIpMiddleware`.
 #[cfg(feature = "jwt")]
 mod auth;
 mod client_ip;

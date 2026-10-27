@@ -3,8 +3,7 @@
 These tutorials build up a small Actix-Web service step by step, adding one
 middleware at a time. Each section assumes the previous ones are in place, so
 by the end you have a service with request tracing, JWT auth, rate limiting,
-pagination, idempotent writes, and route-level permissions all working
-together correctly-ordered.
+pagination, and idempotent writes all working together, correctly ordered.
 
 If you only need a single middleware in isolation, see **EXAMPLES.md**
 instead.
@@ -103,35 +102,58 @@ for injecting a fake principal in integration tests without a real token.
 ## 3. Rate limit per authenticated user: `RateLimiter<T>`
 
 `RateLimiter<T>` needs a key type that implements both `FromRequest` (to pull
-it out of the request) and `GetId` (to turn it into a hashable key). We'll key
-on the `Identity` extractor from step 2.
-
-First, implement `GetId` once for your key type:
+it out of the request) and `locals::rate_limiter::GetId` (to turn it into a
+hashable key). Because both the trait and `Jwt<Identity>` belong to
+actixutils, Rust's orphan rule stops you implementing one for the other in your
+own crate, so define a small local key type. This one reads the `Identity` that
+`Auth<Identity>` already stored in the request extensions:
 
 ```rust
-use actixutils::extractors::Jwt;
-use actixutils::locals::Identity;
-use actixutils::locals::rate_limiter::GetId;
+use actix_web::{error::ErrorUnauthorized, Error, FromRequest, HttpMessage, HttpRequest};
+use actix_web::dev::Payload;
+use actixutils::locals::{rate_limiter::GetId, Identity};
+use std::future::{ready, Ready};
 use uuid::Uuid;
 
-impl GetId for Jwt<Identity> {
+struct UserKey(Uuid);
+
+impl FromRequest for UserKey {
+    type Error = Error;
+    type Future = Ready<Result<Self, Error>>;
+
+    fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(
+            req.extensions()
+                .get::<Identity>()
+                .map(|id| UserKey(id.sub))
+                .ok_or_else(|| ErrorUnauthorized("not authenticated")),
+        )
+    }
+}
+
+impl GetId for UserKey {
     type Id = Uuid;
     fn id(&self) -> Uuid {
-        self.0.sub
+        self.0
     }
 }
 ```
 
-`RateLimiter::new` also needs a backing store — `Arc<dyn locals::Store<Uuid, VecDeque<Instant>>>`
-here, since `Jwt<Identity>::Id` is `Uuid`. actixutils doesn't ship a default
-in-memory `Store`, so supply a minimal one (a `HashMap` behind a lock is
-enough for a single process; see `src/middleware/test_session.rs` for the
-same pattern used with sessions):
+`RateLimiter::new` also needs a backing store: an
+`Arc<dyn ferrumec::Store<Uuid, VecDeque<Instant>>>` here, since `UserKey::Id`
+is `Uuid`. actixutils doesn't ship an in-memory `Store`, so supply a minimal one
+(a `HashMap` behind a lock is enough for a single process; see
+`src/middleware/test_session.rs` for the same pattern used with sessions):
 
 ```rust
-use actixutils::locals::Store;
 use async_trait::async_trait;
-use std::{collections::{HashMap, VecDeque}, error::Error, sync::{Arc, Instant}};
+use ferrumec::Store;
+use std::{
+    collections::{HashMap, VecDeque},
+    error::Error,
+    sync::Arc,
+    time::Instant,
+};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -159,7 +181,9 @@ impl Store<Uuid, VecDeque<Instant>> for MemoryRateStore {
 }
 ```
 
-Then wrap the scope:
+Then wrap the scope. `UserKey` reads the identity from extensions, so
+`RateLimiter` has to run *after* `Auth`. Actix runs the last `.wrap()` first, so
+register `RateLimiter` before `Auth`:
 
 ```rust
 use actixutils::middleware::RateLimiter;
@@ -168,23 +192,20 @@ use std::time::Duration;
 let rate_store = Arc::new(MemoryRateStore { inner: RwLock::new(HashMap::new()) });
 
 web::scope("/api")
-    .wrap(Auth { validator: signer.clone() })
-    .wrap(RateLimiter::<Jwt<Identity>>::new(rate_store, 100, Duration::from_secs(60)))
+    .wrap(RateLimiter::<UserKey>::new(rate_store, 100, Duration::from_secs(60))) // runs second
+    .wrap(Auth { validator: signer.clone() })                                    // runs first
     .route("/me", web::get().to(me_handler));
 ```
 
 This allows 100 requests per user per rolling 60-second window. Requests over
 the limit get `429 Too Many Requests` without the handler ever running. The
-`MemoryRateStore` above is per-process — fine for a single instance, but for
-multi-node deployments implement `Store` against a shared backend (Redis or
-similar) instead.
+`MemoryRateStore` above is per-process, which is fine for a single instance; for
+multi-node deployments implement `Store` against a shared backend such as Redis.
 
-> **Note on ordering:** put `RateLimiter` *inside* `Auth` (i.e. `.wrap(Auth)`
-> then `.wrap(RateLimiter)`, remembering `.wrap()` calls apply outer-to-inner
-> in the order written but execute inner-to-outer at runtime — the important
-> thing is that whatever extractor `RateLimiter` uses to identify the caller
-> must succeed, which for a JWT-based key means `Auth` isn't strictly required
-> first since `RateLimiter` performs its own extraction via `FromRequest`).
+> **Heads up:** if the key extractor fails, `RateLimiter` does **not** reject the
+> request; it lets it through unlimited. Here `Auth` rejects unauthenticated
+> requests first, so that never happens, but keep it in mind when keying on
+> something that can be absent.
 
 ---
 
@@ -195,8 +216,8 @@ mutation (charging a card, creating an order), wrap it in `Idempotency`.
 
 You need a store. Note that `locals::IdempotencyStore` is its own trait
 family (`acquire`/`get`/`complete`/`release`), separate from the general
-`locals::Store<K, V>` trait used by `RateLimiter`/`Cache`/`SessionMiddleware`
-— it isn't a `Store` implementation. For a quick start, an in-memory one:
+`ferrumec::Store<K, V>` trait used by `RateLimiter` and the session
+middleware. It isn't a `Store` implementation. For a quick start, an in-memory one:
 
 ```rust
 use actixutils::locals::{IdempotencyStore, IdempotencyState, CachedResponse};
@@ -245,11 +266,10 @@ impl IdempotencyStore for MemoryIdempotencyStore {
 }
 ```
 
-This single-mutex version is not perfectly atomic under extreme concurrency
-on `acquire` (a real implementation would want an atomic check-and-insert,
-which `HashMap::entry` under a single `Mutex` does provide here) — for
-production, back this with Redis (`SET key val NX EX ttl`) or an equivalent
-atomic primitive.
+`acquire` is atomic here because the check and the insert happen under one
+`Mutex` guard, but this store ignores the TTL and never evicts, and it only
+works within one process. For production, back it with Redis
+(`SET key val NX EX ttl`) or an equivalent atomic primitive.
 
 Wire it into the payments scope:
 
@@ -268,8 +288,11 @@ Now a client that wants a charge to be retry-safe sends an
 given key runs the handler normally and caches the resulting status, headers,
 and body. Any subsequent request with the same key — while the first is still
 in flight, or after it completed — gets the cached outcome instead of
-re-running `charge_handler`. Requests with no `Idempotency-Key` header pass
-through untouched, so this is safe to apply broadly.
+re-running `charge_handler`. A repeat that arrives while the first is still
+running gets `409 Conflict`. Every completed response is cached, including
+error responses, so a client that wants to retry after a failure must use a
+new key. Requests with no `Idempotency-Key` header pass through untouched, so
+this is safe to apply broadly.
 
 ---
 
@@ -310,72 +333,21 @@ itself.
 
 ---
 
-## 6. Gate individual routes with bitmask permissions: `Permissions<P>`
-
-The `permission` submodule is a separate, authentication-agnostic RBAC layer.
-It expects a `Principal` (something with a `role() -> u128`) to already be in
-request extensions — typically inserted by the `Auth<T>` middleware from step
-2, provided `T` implements `Principal`.
-
-Define the permission map, usually as a JSON file checked into the repo:
-
-```json
-{
-  "permissions": [
-    { "method": "GET",    "url": "/items",       "bit_id": 0 },
-    { "method": "POST",   "url": "/items",       "bit_id": 1 },
-    { "method": "DELETE", "url": "/items/{id}",  "bit_id": 2 }
-  ]
-}
-```
-
-Load it and wrap the scope, with the permissions middleware *inside* auth so
-the principal is already present:
-
-```rust
-use actixutils::middleware::{Permissions, PermissionSet, Principal};
-
-#[derive(Clone)]
-struct Identity { role: u128 /* ...other claims */ }
-
-impl Principal for Identity {
-    fn role(&self) -> u128 { self.role }
-}
-
-let permissions = PermissionSet::from_file("permissions.json")?;
-
-web::scope("/items")
-    .wrap(Auth { validator: signer.clone() }) // inserts Identity
-    .wrap(Permissions::<Identity>::new(permissions))
-    .route("", web::get().to(list_items))
-    .route("", web::post().to(create_item))
-    .route("/{id}", web::delete().to(delete_item));
-```
-
-This is **default-deny**: any `(method, path)` combination not listed in
-`permissions.json` returns `403 Forbidden`, even for an authenticated user. A
-missing principal (auth middleware didn't run, or the user genuinely isn't
-authenticated) returns `401 Unauthorized`. A principal whose `role()` bitmask
-doesn't have the required bit set returns `403 Forbidden`.
-
----
-
-## 7. Putting it together
+## 6. Putting it together
 
 A full stack combining everything above, respecting dependency order
 (outermost first):
 
 ```rust
 App::new()
-    .wrap(RequestId)                                  // 1. correlation id, must be outermost
+    .wrap(RequestId)                                  // 1. correlation id, outermost
     .service(
         web::scope("/api")
             .wrap(Auth { validator: signer.clone() }) // 2. authenticate, inserts Identity
             .service(
                 web::scope("/items")
-                    .wrap(Permissions::<Identity>::new(permissions.clone())) // 6. authorize
                     .wrap(PaginationMiddleware)                              // 5. list params
-                    .wrap(RateLimiter::<Jwt<Identity>>::new(rate_store.clone(), 100, Duration::from_secs(60))) // 3.
+                    .wrap(RateLimiter::<UserKey>::new(rate_store.clone(), 100, Duration::from_secs(60))) // 3. per-user limit
                     .route("", web::get().to(list_items))
                     .route("", web::post().to(create_item)),
             )
@@ -387,8 +359,11 @@ App::new()
     );
 ```
 
+`Auth` sits on the outer `/api` scope, so by the time the inner scopes'
+middleware run the `Identity` is already in the request extensions.
+
 From here, see **EXAMPLES.md** for standalone snippets covering
-`ResponseEqualizer`, `Session<T>`, `ReadContext<T>`, `AttachLocal<T>`, `Cache`,
-`Singleflight<K, KeyFn>`, `TimeoutMiddleware`, `ClientIpMiddleware`, and the
-`identity`/`authority` helper functions that weren't needed in this
-walkthrough.
+`ResponseEqualizer`, `Session<T>`/`RequiredSession<T>`, `ReadContext<T>`,
+`AttachLocal<T>`, `PathParams`, `Singleflight<K, KeyFn>`, `TimeoutMiddleware`,
+`ClientIpMiddleware`, and the `identity`/`authority` helper functions that
+weren't needed in this walkthrough.

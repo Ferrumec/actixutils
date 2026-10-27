@@ -6,11 +6,14 @@
 //! [`Context::publish`](crate::locals::context::Context::publish) to emit domain
 //! events without needing to carry these dependencies in their function signatures.
 //!
-//! This middleware depends on two upstream middleware being applied first:
-//! 1. [`RequestId`](super::RequestId) — must have stored a [`RequestIdStr`] in the
+//! This middleware depends on two upstream middleware running first (remember the last
+//! `.wrap()` is outermost and runs first, so wrap `ReadContext` *before* these):
+//! 1. [`RequestId`](super::RequestId): must have stored a [`RequestIdStr`] in the
 //!    request extensions.
 //! 2. Any auth middleware that stores a `T: GetId` in the extensions (e.g.
 //!    [`Auth<Authority>`](super::Auth)).
+//!
+//! If either is missing the request fails with `500 Internal Server Error`.
 //!
 //! # Example
 //! ```rust,no_run

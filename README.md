@@ -1,68 +1,59 @@
 # actixutils
 
-Reusable middleware, extractors, and framework-agnostic building blocks for
-[Actix-web](https://actix.rs/) applications: JWT authentication, cookie
-sessions, rate limiting, idempotency, GET-response caching, request
-coalescing, pagination, request IDs, per-request timeouts, trusted-proxy
-client-IP resolution, bitmask route permissions, timing-attack mitigation,
-and typed-eventbus context propagation.
+Reusable middleware, extractors and building blocks for [Actix Web](https://actix.rs/) 4 services.
 
-Note that this project is still a work in progress and is still going
-through changes rapidly. We deeply welcome ideas for feature additions and
-optimizations.
+`actixutils` collects the cross-cutting pieces most HTTP APIs end up writing by hand: JWT authentication,
+cookie sessions, rate limiting, idempotent writes, request coalescing, pagination, request IDs, timeouts,
+trusted-proxy client-IP resolution, bitmask permission checks and timing-attack mitigation. Each piece is
+independent. Use one middleware on one scope, or stack several; there is no framework to adopt.
 
-See [CHANGELOG.md](/CHANGELOG.md) for release history.
+> **Status:** pre-1.0 (`0.8.x`). The API is still changing, and ideas and contributions are welcome.
 
-This README documents the crate as it currently exists in `src/`.
+## Contents
 
-[Documentation](https://ferrumec.github.io/actixutils/)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [What's included](#whats-included)
+- [Stores: bring your own backend](#stores-bring-your-own-backend)
+- [Feature flags](#feature-flags)
+- [Crate layout](#crate-layout)
+- [Things to know before production](#things-to-know-before-production)
+- [Documentation](#documentation)
+- [License](#license)
 
-## Crate layout
+## Installation
 
-The crate is split into three top-level modules, by whether an item depends on
-`actix-web`:
+```toml
+[dependencies]
+actixutils = { version = "0.8", features = ["jwt"] }
+actix-web = "4"
 
-| Module | Contains |
-|---|---|
-| `extractors` | Types implementing `FromRequest`: `Jwt<T>`, `Session<T>`, `Filters`, `ClientIp` |
-| `middleware` | Types implementing `Transform`: the full middleware suite, including `SessionMiddleware` |
-| `locals` | Framework-agnostic pieces: claim structs, signing/validation traits, store traits, task-local state |
+# Only needed if you use sessions, rate limiting or ReadContext: their
+# store / event-stream traits come from `ferrumec`.
+ferrumec = "0.5"
+```
 
-Plus a standalone `pubkey` module (see [JWT authentication](#jwt-authentication-jwt-feature) below).
-
-The most commonly used `extractors` and `locals` items are re-exported at the crate
-root, so `actixutils::Jwt`, `actixutils::Identity`, `actixutils::Session`, etc. work
-without a submodule path.
-
-## Feature flags
-
-| Flag | Enables |
-|---|---|
-| `jwt` | JWT support: the `Jwt<T>` extractor, `middleware::Auth`, `HS256Signer`, `RS256Signer`/`RS256Validator`, the `identity`/`authority` helper functions |
-| `es` | Event-stream context propagation: `locals::Context`, `middleware::{Context, ReadContext}` (requires `typed-eventbus`) |
-
-Neither is enabled by default — enable whichever your application needs in
-`Cargo.toml`. Everything else described below (extractors, sessions, rate
-limiting, idempotency, caching, coalescing, timeouts, client IP, pagination,
-permissions, request IDs) is available without any feature flag.
+The crate uses the Rust 2024 edition, so you need Rust 1.85 or newer.
 
 ## Quick start
 
+Protect a route with a JWT. Requires the `jwt` feature.
+
 ```rust,no_run
-use actixutils::{HS256Signer, Identity, Jwt as Auth};
-use actix_web::{web, App, HttpServer, HttpResponse};
+use actix_web::{web, App, HttpResponse, HttpServer};
+use actixutils::{HS256Signer, Identity, Jwt, Validate};
 use std::sync::Arc;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    let signer = Arc::new(HS256Signer::new(
-        "my-app".to_string(),
-        "super-secret-key".to_string(),
-    ));
+    // One signer both issues and validates tokens (HS256). The audience
+    // passed here must match the `aud` claim of every token.
+    let signer = Arc::new(HS256Signer::new("my-app".into(), "super-secret-key".into()));
 
     HttpServer::new(move || {
         App::new()
-            .app_data(web::Data::from(signer.clone() as Arc<dyn actixutils::Validate<Identity>>))
+            // The `Jwt<T>` extractor looks for exactly `Arc<dyn Validate<T>>` in app data.
+            .app_data(signer.clone() as Arc<dyn Validate<Identity>>)
             .route("/protected", web::get().to(protected))
     })
     .bind("127.0.0.1:8080")?
@@ -70,114 +61,132 @@ async fn main() -> std::io::Result<()> {
     .await
 }
 
-async fn protected(auth: Auth<Identity>) -> HttpResponse {
+async fn protected(auth: Jwt<Identity>) -> HttpResponse {
     HttpResponse::Ok().json(&auth.0)
 }
 ```
 
-## JWT authentication (`jwt` feature)
+Clients send `Authorization: Bearer <token>` or an `access_token` cookie. A missing or invalid token
+produces `401 Unauthorized`.
 
-Two independent ways to require a valid JWT, sharing the same signer/validator:
+Issuing a token uses the `Sign` trait on the same signer:
 
-- **`extractors::Jwt<T>`** — validates per-handler. Add it as a handler argument;
-  if `T` isn't already in the request extensions, it reads the bearer token from the
-  `Authorization` header (falling back to an `access_token` cookie) and validates it
-  via an `Arc<dyn Validate<T>>` registered in app data.
-- **`middleware::Auth<T>`** — validates once per request via `.wrap(...)` and stores
-  the claims in the request extensions for every downstream handler/middleware. Same
-  token sources as the extractor. If claims are already present (e.g. from an outer
-  layer), validation is skipped.
+```rust,ignore
+use actixutils::{Identity, Sign};
 
-Signers/validators:
+let claims = Identity::new(user_uuid, vec!["my-app".into()]); // valid for 500 seconds
+let token = signer.sign(&claims)?;
+```
 
-- **`HS256Signer`** — symmetric HMAC-SHA-256. Implements both `Sign<T>` and
-  `Validate<T>`, so one instance can issue and verify its own tokens.
-- **`RS256Signer`** / **`RS256Validator`** — asymmetric RSA-SHA-256. An auth service
-  holds the private key (`RS256Signer`) and signs; downstream services hold only the
-  public key (`RS256Validator`) and verify.
+## What's included
 
-Claim structs (`locals`):
-
-- **`Identity`** — minimal claims: `sub`, `aud`, `iat`, `exp`. 500-second expiry from
-  creation.
-- **`Authority`** — adds `role` (a `u128` permission bitmask) and `rcpt` (a target
-  resource/tenant UUID). Check a permission bit with `Authority::check(perm_id)`.
-
-`middleware::{identity, authority}` are `Next`-style functions for
-`actix_web::middleware::from_fn`, offering the same checks without a struct-based
-middleware.
-
-`pubkey::configure` serves an RSA public key at `GET /.well-known/public-key.pem`,
-read from the `validate.key` environment variable — handy for RS256 downstream
-services that need to fetch the issuing service's public key.
-
-## The `Store<K, V>` trait
-
-Several pieces of the crate need a generic, async, get/set/delete/clear
-key-value backend, and all of them share the same trait:
-`locals::Store<K, V>`. You implement it once per backend (in-memory, Redis,
-a database table, ...) and reuse it for:
-
-- **`middleware::RateLimiter<T>`** — `Store<T::Id, VecDeque<Instant>>`
-- **`middleware::Cache`** — `Store<String, cache::CachedResponse>`
-- **`extractors::Session<T>` / `middleware::SessionMiddleware<T>`** — `Store<Uuid, T>`
-
-`actixutils` does not ship a first-party in-memory implementation of
-`Store` — you supply one (a `HashMap` behind a lock is enough for a single
-process; see the store implementation in `src/middleware/test_session.rs`
-for a minimal reference). This is a separate, more general trait from
-`locals::IdempotencyStore` and `middleware::cache::CacheStore`, which are
-TTL-aware trait families used only by `Idempotency`, as documented below.
-
-## Sessions
-
-Cookie-based, server-side sessions are split across two modules:
-
-- **`extractors::Session<T>`** (re-exported as `actixutils::Session`) — a
-  `FromRequest` handle to the current request's session value. `read()`/`write()`
-  return async `RwLock` guards; any `write()` marks the session dirty.
-- **`middleware::SessionMiddleware<T>`** — resolves the session cookie (default name
-  `"session"`, configurable via `.cookie_name(...)`), loads/saves through a
-  caller-supplied `Arc<dyn locals::Store<Uuid, T>>`, and persists dirty sessions back
-  after the handler runs. `SessionMiddleware::new` falls back to a fresh default
-  session on a missing/invalid cookie (and issues a new cookie on the response);
-  `SessionMiddleware::required` instead rejects the request with `401 Unauthorized`.
-
-There is no separate, session-specific store trait — `SessionMiddleware<T>` is
-backed directly by the general-purpose `locals::Store<Uuid, T>` described above, so
-any `Store` implementation you already have for rate limiting or caching can back
-sessions too (with a different `T`).
-
-## Middleware suite
+### Middleware (`actixutils::middleware`)
 
 | Middleware | What it does |
 |---|---|
-| `Auth<T>` | Validates a Bearer JWT (header or `access_token` cookie) and stores claims in request extensions *(feature `jwt`)* |
-| `ResponseEqualizer` | Pads every response to a minimum duration (optionally plus random jitter), mitigating timing side-channels on auth/lookup endpoints |
-| `RateLimiter<T>` | Sliding-window per-identity rate limiting; keys on any extractor implementing `locals::rate_limiter::GetId`; backed by a caller-supplied `Store` |
-| `Idempotency<Store>` | Caches responses by an `Idempotency-Key` header to prevent duplicate mutations on retried requests; pluggable `IdempotencyStore` |
-| `Cache` | GET-only HTTP response caching, keyed on `host + path + query`; backed by a caller-supplied `Store` |
-| `Singleflight<K, KeyFn>` | Request coalescing: concurrent requests that map to the same key share a single execution of the wrapped service |
-| `TimeoutMiddleware` | Fails a request with `504 Gateway Timeout` if it exceeds a fixed duration |
-| `ClientIpMiddleware` | Resolves the real client IP from `X-Forwarded-For`, honouring a configured set of trusted proxy networks; exposed via the `ClientIp` extractor |
-| `PathParams` | Merges matched path parameters into `Filters`, overlaying them on the query string |
-| `RequestId` / `RequestIdStr` | Generates a UUIDv4 per request, records it in the tracing span, stores it in extensions, and returns it as `X-Request-Id` |
-| `Context` / `ReadContext<T>` (feature `es`) | Builds a per-request typed-eventbus publishing context from the request ID and an identity's UUID |
-| `Pagination` / `PaginationMiddleware` | Parses `?page=&limit=` into a task-local, readable anywhere via `Pagination::get()` without threading it through function signatures |
-| `SessionMiddleware<T>` | Cookie-based server-side sessions (see above) |
-| `AttachLocal<T>` / `SetLocal` | Generic helper: extracts a `T` up front, then runs the rest of the request inside `T::scope(...)` — the mechanism `PaginationMiddleware` is built on |
-| `Permissions<P>` (submodule `permission`) | Route-level, `u128`-bitmask RBAC keyed on `(HTTP method, path)`, matched with Actix's native `ResourceDef` syntax |
+| `Auth<T>` | Validates a bearer JWT once per request and stores the claims in request extensions |
+| `identity`, `authority(bit)` | `from_fn`-style guards: require a valid `Identity`, or an `Authority` with a given permission bit *(feature `jwt`)* |
+| `SessionMiddleware<T>` | Cookie-based server-side sessions with dirty tracking; creates a fresh session when none exists (or rejects with `.required()`) |
+| `RequiredSession<T>` | Session middleware that always rejects requests without a valid, stored session (`401`) |
+| `RateLimiter<T>` | Sliding-window rate limiting per identity (user ID, client IP, ...), `429` when exceeded |
+| `Idempotency<S>` | Replays the stored response for a repeated `Idempotency-Key` instead of re-running the handler |
+| `Singleflight<K, F>` | Collapses concurrent identical requests into one execution shared by all callers |
+| `TimeoutMiddleware` | Returns `504 Gateway Timeout` when a request exceeds a fixed duration |
+| `ResponseEqualizer` | Pads responses to a minimum time (plus optional jitter) to blunt timing side channels |
+| `ClientIpMiddleware` | Resolves the real client IP, trusting `X-Forwarded-For` only from configured proxy networks |
+| `RequestId` | Generates a UUIDv4 per request, adds `X-Request-Id` to the response |
+| `PaginationMiddleware` | Parses `?page=&limit=` into a task-local readable anywhere via `Pagination::get()` |
+| `PathParams` | Merges path parameters into the `Filters` map, overlaying the query string |
+| `ReadContext<T>` | Builds a per-request event-publishing `Context` (request ID + user ID + event stream) |
+| `AttachLocal<T>` | Generic "extract a `T`, then run the request inside `T::scope`" helper |
 
-See [docs/middleware](docs/middleware/index.md) for a design overview, ordering
-guidance, tutorials, and focused examples for each middleware.
+### Extractors (`actixutils::extractors`)
 
-## Testing
+| Extractor | What it does |
+|---|---|
+| `Jwt<T>` | Validates a bearer JWT (or reuses claims set by `Auth<T>`) and yields `T` *(feature `jwt`)* |
+| `Session<T>` | Read/write handle to the current session; any `write()` marks it for saving |
+| `ReadSession<T>` | Owned read-only guard over the current session |
+| `ClientIp` | The client IP resolved by `ClientIpMiddleware` |
+| `Filters` | Arbitrary `?key=value` query pairs as a `HashMap<String, String>` |
 
-`middleware::test_session` (compiled only under `#[cfg(test)]`) contains an
-in-memory `locals::Store<Uuid, T>` implementation and integration tests exercising
-`Session<T>` / `SessionMiddleware` end to end — a useful reference for implementing
-your own store.
+### Framework-agnostic pieces (`actixutils::locals`)
+
+- Claim structs: `Identity` (`sub`, `aud`, `iat`, `exp`) and `Authority` (adds a `u128` role bitmask and a
+  recipient UUID, with `Authority::check(bit)`).
+- JWT traits and implementations: `Sign<T>`, `Validate<T>`, `HS256Signer`, and the split
+  `RS256Signer` / `RS256Validator` pair for services that issue tokens and services that only verify them
+  *(feature `jwt`)*.
+- Store and state types: `IdempotencyStore`, `ProxyConfig`, `Pagination`, `Provider<T>`.
+
+There is also `pubkey::configure`, which serves a PEM public key at `GET /.well-known/public-key.pem`.
+
+## Stores: bring your own backend
+
+The crate ships no storage backends. You provide them, so the same middleware works with a `HashMap` in
+tests and Redis or a database in production.
+
+| Used by | Trait you implement |
+|---|---|
+| `SessionMiddleware`, `RequiredSession` | `ferrumec::Store<Uuid, T>` |
+| `RateLimiter<T>` | `ferrumec::Store<T::Id, VecDeque<Instant>>` |
+| `Idempotency<S>` | `actixutils::locals::IdempotencyStore` (`acquire` / `get` / `complete` / `release`) |
+
+`ferrumec::Store<K, V>` is an `#[async_trait]` with `get`, `set`, `delete` and `clear`, all returning
+`Result<_, Box<dyn Error>>`. `src/middleware/test_session.rs` contains a small in-memory implementation to
+copy from.
+
+## Feature flags
+
+| Flag | Default | Enables |
+|---|---|---|
+| `jwt` | off | `Jwt<T>`, `HS256Signer`, `RS256Signer`, `RS256Validator`, and the `identity` / `authority` guards (pulls in `jsonwebtoken`) |
+
+Everything else, including `Auth<T>`, sessions, rate limiting and `ReadContext`, is always available.
+`Auth<T>` only needs some `Validate<T>` implementation, so without `jwt` you can supply your own.
+
+## Crate layout
+
+| Module | Contents |
+|---|---|
+| `extractors` | Types implementing `FromRequest` |
+| `middleware` | Types implementing `Transform`, plus `Pagination`, `Context` and `GetId` re-exports |
+| `locals` | Everything that doesn't depend on Actix: claims, signing traits, store traits, task-local state |
+| `pubkey` | Public-key endpoint |
+
+Commonly used items are also re-exported at the crate root (`actixutils::Jwt`, `Identity`, `Authority`,
+`Session`, `ReadSession`, `Filters`, `Sign`, `Validate`, the signers, ...). `ClientIp` and the
+middleware types are reached through their modules.
+
+## Things to know before production
+
+- **Middleware order matters.** The last `.wrap()` call runs first. `RequestId` should be outermost;
+  `ReadContext` needs both `RequestId` and an auth middleware to have run; `RateLimiter<ClientIp>` needs
+  `ClientIpMiddleware`. See the [middleware guide](docs/middleware/index.md#ordering-matters).
+- **`RateLimiter` skips requests it cannot identify.** If the key extractor fails (for example no valid
+  token), the request passes through unlimited. Pair it with auth or `ClientIpMiddleware`.
+- **Idempotency keys are global per store**, not scoped to a user or route, and every response (including
+  errors) is cached for the TTL. Use unguessable client-generated keys.
+- **`PaginationMiddleware` does not cap `limit`.** Clamp it where you build your query.
+- **Session cookies** are issued with `Path=/` and `HttpOnly` only. There is no `Secure` or `SameSite`
+  attribute, so terminate TLS in front and consider adding them at your proxy.
+- **Tokens live 500 seconds.** `Identity::new` and `Authority::new` hard-code that expiry.
+- **`pubkey::configure` panics at startup** if the `validate.key` environment variable is unset. The name
+  contains a dot, so many shells cannot `export` it; set it with `env 'validate.key=...' ./your-binary` or
+  your process manager.
+- **Argument order differs** between `HS256Signer::new(aud, secret)` and
+  `RS256Signer::new(private_key, aud)` / `RS256Validator::new(public_key, aud)`.
+
+## Documentation
+
+- API reference: `cargo doc --open --all-features`
+- [Overview and design notes](docs/index.md)
+- [Middleware overview, ordering and catalog](docs/middleware/index.md)
+- [Tutorial: assembling a service step by step](docs/middleware/TUTORIALS.md)
+- [Copy-pasteable examples for every middleware](docs/middleware/EXAMPLES.md)
+
+Run the tests, including the doctests that need JWT support, with `cargo test --all-features`.
 
 ## License
 
-MIT (see `Cargo.toml`).
+MIT. See `Cargo.toml`.

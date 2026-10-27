@@ -36,6 +36,28 @@ struct SharedState<K> {
 }
 
 /// Request-coalescing (singleflight) middleware for Actix Web.
+///
+/// Concurrent requests that map to the same key (computed by the `key_fn` passed to
+/// [`Singleflight::new`]) share a single execution of the wrapped service. The first request
+/// is the *leader* and runs normally; the others wait and receive a copy of the leader's status,
+/// headers and body. The key is forgotten as soon as the leader finishes, so this is not a cache.
+///
+/// The response body is fully buffered so it can be cloned, so use it on bounded,
+/// non-streaming endpoints. If the leader errors, panics or is cancelled, waiting followers
+/// receive `500 Internal Server Error`.
+///
+/// # Example
+/// ```rust,no_run
+/// use actixutils::middleware::Singleflight;
+/// use actix_web::{web, App, HttpResponse};
+///
+/// App::new().service(
+///     web::scope("/reports")
+///         // One computation per distinct URI, however many clients ask at once.
+///         .wrap(Singleflight::new(|req| req.uri().to_string()))
+///         .route("/{name}", web::get().to(|| async { HttpResponse::Ok().finish() })),
+/// );
+/// ```
 pub struct Singleflight<K, KeyFn> {
     key_fn: KeyFn,
     state: Arc<SharedState<K>>,

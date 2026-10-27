@@ -65,32 +65,35 @@ App::new().service(
 
 Use `ResponseEqualizer::new(min_duration)` instead if you don't want jitter —
 useful on login, password-reset, or "does this account exist" endpoints where
-response latency alone could reveal whether a lookup short-circuited.
+response latency alone could reveal whether a lookup short-circuited. Pick a
+minimum comfortably above your slowest legitimate path, otherwise slow
+requests still stand out. Padding is applied to responses that come back
+normally; an error raised by an inner middleware skips it.
 
 ---
 
 ## `RateLimiter<T>` — sliding-window rate limiting
 
-`RateLimiter::new` takes a backing `Arc<dyn locals::Store<T::Id, VecDeque<Instant>>>`
+`RateLimiter::new` takes a backing `Arc<dyn ferrumec::Store<T::Id, VecDeque<Instant>>>`
 — there's no default in-memory store shipped with the crate, so supply a small
 one (a `HashMap` behind an `RwLock` is enough for a single process). The key
 type must implement `GetId`; here it's keyed on the crate's built-in
 `ClientIp` extractor (see [`ClientIpMiddleware`](#clientipmiddleware--client-ip--trusted-proxy-resolution)
-below for how `ClientIp` gets populated). Swap in a JWT-based extractor for
-per-user limits (see TUTORIALS.md §3).
+below for how `ClientIp` gets populated). For per-user limits, key on a
+small local extractor that reads the authenticated `Identity` (see TUTORIALS.md §3).
 
 ```rust
 use actixutils::extractors::ClientIp;
-use actixutils::locals::Store;
-use actixutils::middleware::{ClientIpMiddleware, RateLimiter};
 use actixutils::locals::ProxyConfig;
+use actixutils::middleware::{ClientIpMiddleware, RateLimiter};
 use actix_web::{web, App};
 use async_trait::async_trait;
+use ferrumec::Store;
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::net::IpAddr;
-use std::sync::{Arc, Instant};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 struct MemoryRateStore {
@@ -120,8 +123,10 @@ let store = Arc::new(MemoryRateStore { inner: RwLock::new(HashMap::new()) });
 
 App::new().service(
     web::scope("/public")
-        .wrap(ClientIpMiddleware::new(ProxyConfig::new(vec![]))) // populates ClientIp
+        // Last `.wrap()` runs first: ClientIpMiddleware must populate ClientIp
+        // before RateLimiter extracts it.
         .wrap(RateLimiter::<ClientIp>::new(store, 20, Duration::from_secs(60)))
+        .wrap(ClientIpMiddleware::new(ProxyConfig::new(vec![])))
         .route("/search", web::get().to(search_handler)),
 );
 # async fn search_handler() -> actix_web::HttpResponse { actix_web::HttpResponse::Ok().finish() }
@@ -133,6 +138,8 @@ without `ClientIpMiddleware` having run, or a JWT-based key with no valid
 token), the request is **not** rejected by `RateLimiter` — it passes through
 unlimited, so pair it with an auth middleware (or `ClientIpMiddleware`, as
 above) if you need requests without a resolvable identity blocked outright.
+Also note that `ClientIpMiddleware` inserts nothing when a connection has no
+peer address, which makes the extractor fail the same way.
 
 ---
 
@@ -194,7 +201,9 @@ Idempotency-Key: 6c1b1c1e-2f2a-4c9a-9c2e-3a1f7e9d0b21
 - New key → handler runs once; response cached under that key.
 - Same key while the first call is still executing → `409 Conflict`.
 - Same key after completion (within TTL) → cached response returned verbatim,
-  handler not re-invoked.
+  handler not re-invoked. Error responses (4xx/5xx) are cached too.
+- The key is looked up as-is: it is not namespaced by user or route, so make
+  clients generate unguessable keys (UUIDs) or prefix them inside your store.
 
 ---
 
@@ -234,25 +243,27 @@ effect).
 
 ## `Context` / `ReadContext<T>` — event-publishing context
 
-*(Requires the `es` feature.)* Depends on `RequestId` and an auth middleware
-having already populated extensions.
+Depends on `RequestId` and an auth middleware having already populated
+extensions, so register `ReadContext` *first* (innermost) and `RequestId` *last*
+(outermost). `T` must implement `locals::GetId` (already done for `Identity`
+and `Authority`).
 
 ```rust
 use actixutils::locals::Authority;
-use actixutils::middleware::{RequestId, Auth, ReadContext};
+use actixutils::middleware::{Auth, Context, ReadContext, RequestId};
 use actix_web::{web, App, HttpRequest, HttpResponse, HttpMessage};
 use std::sync::Arc;
 
 App::new()
-    .wrap(RequestId)                                          // 1. request id
-    .wrap(Auth::<Authority> { validator: signer.clone() })     // 2. inserts Authority
-    .wrap(ReadContext::<Authority>::new(event_stream.clone(), "orders-svc".into())) // 3.
+    .wrap(ReadContext::<Authority>::new(event_stream.clone(), "orders-svc".into())) // 3. runs last
+    .wrap(Auth::<Authority> { validator: signer.clone() })                          // 2. inserts Authority
+    .wrap(RequestId)                                                                // 1. runs first
     .route("/orders", web::post().to(create_order));
 
 async fn create_order(req: HttpRequest) -> HttpResponse {
-    use actixutils::middleware::Context;
-    if let Some(ctx) = req.extensions().get::<Context>() {
-        // ctx.publish(OrderCreated { .. }).await;
+    let ctx = req.extensions().get::<Context>().cloned();
+    if let Some(ctx) = ctx {
+        // ctx.publish(order_created_event).await; // an `Event<T>` from ferrumec
     }
     HttpResponse::Ok().finish()
 }
@@ -264,6 +275,9 @@ async fn create_order(req: HttpRequest) -> HttpResponse {
 that gets embedded in every published event's metadata. Chain
 `.with_user_as_audience(true)` if events published in this context should
 also be routed to the acting user (e.g. for a personal activity feed).
+`Context::publish` logs failures with `tracing::error!` instead of returning
+them, so a broken event bus never fails the request. If `RequestId` or the
+identity is missing, `ReadContext` responds with `500`.
 
 ---
 
@@ -288,23 +302,33 @@ async fn list_items() -> HttpResponse {
 
 `GET /items?page=2&limit=25` → `Pagination { page: 2, limit: 25 }`.
 `GET /items` (no query params) → defaults of `page: 0, limit: 100`.
+`Pagination::offset()` returns `page * limit`.
+
+`limit` is not capped, and `page * limit` is plain `u32` arithmetic, so
+clamp both before using them in a query:
+
+```rust
+let p = actixutils::locals::Pagination::get();
+let limit = p.limit.min(200);
+let offset = (p.page as u64 * limit as u64).min(i64::MAX as u64);
+```
 
 ---
 
-## `Session<T>` / `SessionMiddleware<T>` — cookie sessions
+## `Session<T>` / `SessionMiddleware<T>` / `RequiredSession<T>` — cookie sessions
 
-`Session<T>` lives in `actixutils::extractors` (re-exported as
-`actixutils::Session`); `SessionMiddleware<T>` lives in
-`actixutils::middleware`. Both are generic over your own session type `T`,
-and `SessionMiddleware<T>` is backed by the same general-purpose
-`locals::Store<Uuid, T>` trait used by `RateLimiter` and `Cache` — there is
-no separate `SessionStore` trait.
+`Session<T>` and `ReadSession<T>` live in `actixutils::extractors` (re-exported
+as `actixutils::Session` and `actixutils::ReadSession`); the middleware lives in
+`actixutils::middleware`. All are generic over your own session type `T`. The
+middleware is backed by `ferrumec::Store<Uuid, T>`, the same trait family used by
+`RateLimiter`; there is no separate session-store trait.
 
 ```rust
-use actixutils::{Session, Store};
+use actixutils::Session;
 use actixutils::middleware::SessionMiddleware;
 use actix_web::{web, App, HttpResponse};
 use async_trait::async_trait;
+use ferrumec::Store;
 use std::{collections::HashMap, error::Error, sync::Arc};
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -351,17 +375,52 @@ async fn add_to_cart(session: Session<CartSession>) -> HttpResponse {
 }
 ```
 
-- `SessionMiddleware::new(store)` — no cookie, or an unparseable one, gets a
-  fresh `CartSession::default()`; a new session cookie is issued on the
-  response.
-- `SessionMiddleware::required(store)` — same situation instead returns
-  `401 Unauthorized` before the handler runs.
+- `SessionMiddleware::new(store)`: no cookie, or an unparseable one, gets a
+  fresh `CartSession::default()` and a new session cookie on the response
+  (`Path=/`, `HttpOnly`). `T` must be `Default + Clone`.
+- `SessionMiddleware::required(store)`: the same situation returns
+  `401 Unauthorized` before the handler runs. A syntactically valid cookie
+  whose ID is not in the store still gets a default session.
 - `session.read().await` gives a read-only view without marking anything
-  dirty. `session.write().await` marks the session dirty regardless of
-  whether you actually mutate it, so the middleware persists it via
-  `store.set()` after the handler returns. If you never call `.write()`,
-  nothing is saved — the middleware skips the store round-trip for read-only
-  requests.
+  dirty. `session.write().await` marks the session dirty regardless of whether
+  you actually mutate it, so the middleware persists it via `store.set()`
+  after the handler returns. A request that never calls `.write()` skips the
+  store round-trip.
+
+### Read-only access with `ReadSession<T>`
+
+`ReadSession<T>` holds an owned read lock and derefs straight to `T`, so
+handlers that only look at the session need no `.await`:
+
+```rust
+use actixutils::ReadSession;
+
+async fn cart_size(cart: ReadSession<CartSession>) -> HttpResponse {
+    HttpResponse::Ok().body(cart.item_ids.len().to_string())
+}
+```
+
+Don't call `Session::write()` in the same handler while a `ReadSession` guard
+is still alive: the write waits for the read lock to be released, which never
+happens, so the request hangs.
+
+### Sessions that must already exist: `RequiredSession<T>`
+
+```rust
+use actixutils::middleware::RequiredSession;
+
+let store: Arc<dyn Store<Uuid, CartSession>> = Arc::new(InMemorySessionStore::default());
+
+web::scope("/account")
+    .wrap(RequiredSession::new(store).cookie_name("cart_session"))
+    .route("/cart", web::get().to(cart_size));
+```
+
+A missing cookie, an unparseable ID, or an ID that is not in the store is
+`401 Unauthorized`. `RequiredSession` never creates sessions or sets cookies,
+and `T` only needs `Clone` (no `Default`). Create the session elsewhere, for
+example in a login handler that generates a `Uuid`, calls `store.set(...)`,
+and sets the cookie itself.
 
 ---
 
@@ -450,128 +509,37 @@ is valid but bit `n` of `Authority::role` isn't set.
 
 ---
 
-## `Permissions<P>` — bitmask RBAC (the `permission` submodule)
+## `PathParams` — unify path and query parameters
+
+`PathParams` builds a `Filters` map from the query string, overlays the matched
+path parameters on top (a path parameter wins over a query parameter of the
+same name), and stores it in the request extensions.
 
 ```rust
-use actix_web::{web, App, HttpResponse, http::Method};
-use actixutils::middleware::{Permission, PermissionSet, Permissions, Principal};
-
-#[derive(Clone)]
-struct User { role: u128 }
-
-impl Principal for User {
-    fn role(&self) -> u128 { self.role }
-}
-
-// Build in code...
-let permissions = PermissionSet::new(vec![
-    Permission::new(Method::GET, "/users", 0).unwrap(),
-    Permission::new(Method::POST, "/users", 1).unwrap(),
-    Permission::new(Method::GET, "/users/{id}", 2).unwrap(),
-    Permission::new(Method::DELETE, "/files/{tail:.*}", 4).unwrap(),
-]).unwrap();
-
-// ...or load from JSON:
-// let permissions = PermissionSet::from_file("permissions.json").unwrap();
-
-App::new()
-    // An upstream auth middleware must insert a `User` into extensions first.
-    .wrap(Permissions::<User>::new(permissions))
-    .route("/users", web::get().to(|| async { HttpResponse::Ok() }));
-```
-
-Route patterns use Actix's native `ResourceDef` syntax, so dynamic segments
-(`{id}`), regex segments (`{id:\d+}`), and tail-matching (`{tail:.*}`) all
-work exactly as they would in a normal Actix route.
-
-| Scenario | Response |
-|---|---|
-| No permission entry matches `(method, path)` | `403 Forbidden` (default-deny) |
-| Permission matches, but no `Principal` in extensions | `401 Unauthorized` |
-| Principal present, but the required bit isn't set | `403 Forbidden` |
-| Principal present with the required bit set | request proceeds |
-
-`PermissionSet` validates on construction (via `new`, `from_file`,
-`from_reader`, or `from_json`): every `bit_id` must be `0..128`, and no two
-entries may share the same `(method, route)` pair — construction returns a
-`PermissionError` otherwise.
-
----
-
-## `Cache` — GET-only HTTP response caching
-
-Like `RateLimiter` and `SessionMiddleware`, `Cache` is backed by the general
-`locals::Store<K, V>` trait — here `Store<String, cache::CachedResponse>` —
-not by the `cache::CacheStore` trait (which exists in `src/middleware/cache/store.rs`
-but is not currently wired into `Cache`; implement `locals::Store` instead).
-
-```rust
-use actixutils::locals::Store;
-use actixutils::middleware::cache::CachedResponse;
-use actixutils::middleware::Cache;
-use actix_web::{web, App};
-use async_trait::async_trait;
-use std::{collections::HashMap, error::Error, sync::Arc, time::{Duration, Instant}};
-use tokio::sync::RwLock;
-
-struct MemoryCache {
-    entries: RwLock<HashMap<String, (CachedResponse, Instant)>>,
-    ttl: Duration,
-}
-
-#[async_trait]
-impl Store<String, CachedResponse> for MemoryCache {
-    async fn get(&self, key: &String) -> Result<Option<CachedResponse>, Box<dyn Error>> {
-        let entries = self.entries.read().await;
-        Ok(match entries.get(key) {
-            Some((resp, expires_at)) if Instant::now() < *expires_at => Some(resp.clone()),
-            _ => None,
-        })
-    }
-    async fn set(&self, key: &String, value: CachedResponse) -> Result<(), Box<dyn Error>> {
-        self.entries
-            .write()
-            .await
-            .insert(key.clone(), (value, Instant::now() + self.ttl));
-        Ok(())
-    }
-    async fn delete(&self, key: &String) -> Result<(), Box<dyn Error>> {
-        self.entries.write().await.remove(key);
-        Ok(())
-    }
-    async fn clear(&self) -> Result<(), Box<dyn Error>> {
-        self.entries.write().await.clear();
-        Ok(())
-    }
-}
-
-let store = Arc::new(MemoryCache {
-    entries: RwLock::new(HashMap::new()),
-    ttl: Duration::from_secs(60),
-});
+use actixutils::extractors::Filters;
+use actixutils::middleware::PathParams;
+use actix_web::{web, App, HttpResponse};
 
 App::new().service(
-    web::scope("/catalog")
-        .wrap(Cache::new(store))
-        .route("/products", web::get().to(list_products)),
+    web::resource("/users/{id}")
+        .wrap(PathParams)
+        .route(web::get().to(get_user)),
 );
-# async fn list_products() -> actix_web::HttpResponse { actix_web::HttpResponse::Ok().finish() }
+
+async fn get_user(filters: Filters) -> HttpResponse {
+    // GET /users/42?id=ignored&verbose=1  →  {"id": "42", "verbose": "1"}
+    let id = filters.get("id").cloned().unwrap_or_default();
+    HttpResponse::Ok().body(id)
+}
 ```
 
-Behaviour to keep in mind:
-
-- Only `GET` requests are ever looked up or stored; every other method
-  passes straight through.
-- The cache key is `host + path + query` — it never looks at headers,
-  cookies, or auth state, so don't put this in front of routes whose
-  response depends on who's asking.
-- A response is skipped from caching if its status isn't a 2xx, if it sets
-  `Set-Cookie`, or if its `Cache-Control` contains `no-store` or `private`.
-- Only responses with a known, finite body length are buffered and cached;
-  streaming or chunked responses are returned as-is and never cached.
-- TTL is entirely up to your `Store` implementation — `Cache` itself has no
-  `.ttl()` method; expire entries however your `set`/`get` logic decides to
-  (as in `MemoryCache` above).
+`Filters` also works as a plain extractor without the middleware: it then
+collects just the query-string pairs into a `HashMap<String, String>`. It
+returns `400 Bad Request` if the query string cannot be parsed. Attach
+`PathParams` where the dynamic segments have already been matched (the resource
+or the scope that owns them) so they appear in the map. `Filters` derefs to
+`HashMap<String, String>`, and can be built from a map with `Filters::from` or
+the crate's `filters!` macro.
 
 ---
 
@@ -623,7 +591,9 @@ App::new().service(
 
 If `sync_handler` (plus anything else in the wrapped chain) hasn't produced a
 response within 5 seconds, the in-flight future is dropped and the client
-receives `504 Gateway Timeout` instead.
+receives `504 Gateway Timeout` instead. Because the future is dropped rather
+than awaited to completion, work the handler already did (database writes,
+outbound calls) is not rolled back.
 
 ---
 
@@ -660,5 +630,9 @@ async fn whoami(ip: ClientIp) -> HttpResponse {
 - If the peer isn't a trusted proxy, its address is used directly and
   `X-Forwarded-For` is ignored (so an untrusted client can't spoof its own
   IP by setting the header).
+- If every address in `X-Forwarded-For` is itself a trusted proxy, the leftmost
+  entry is used. Entries that don't parse as IPs are ignored; if none parse,
+  the peer address is used.
 - The `ClientIp` extractor returns `500 Internal Server Error` if
-  `ClientIpMiddleware` never ran for this request — always pair the two.
+  `ClientIpMiddleware` never ran for this request (or the connection had no
+  peer address), so always pair the two.

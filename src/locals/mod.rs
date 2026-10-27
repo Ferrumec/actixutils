@@ -10,12 +10,18 @@
 //! |---|---|
 //! | [`Identity`] / [`Authority`] | Standard JWT claim structs |
 //! | [`Sign<T>`] / [`Validate<T>`] | Core signing / validation traits |
-//! | [`HS256Signer`] | HMAC-SHA-256 signer + validator |
-//! | [`RS256Signer`] / [`RS256Validator`] | RSA-SHA-256 signer / validator |
+//! | [`HS256Signer`] *(feature `jwt`)* | HMAC-SHA-256 signer + validator |
+//! | [`RS256Signer`] / [`RS256Validator`] *(feature `jwt`)* | RSA-SHA-256 signer / validator |
 //! | [`Provider<T>`] | Lightweight dependency-injection trait |
-//! | [`IdempotencyStore`] | Backing store trait for the idempotency middleware |
+//! | [`IdempotencyStore`] | Backing store trait for the idempotency middleware (with [`CachedResponse`] and [`IdempotencyState`]) |
+//! | [`ProxyConfig`] | Trusted proxy networks used by [`ClientIpMiddleware`](crate::middleware::ClientIpMiddleware) |
 //! | [`pagination::Pagination`] | Task-local pagination snapshot |
-//! | [`context::Context`] (feature `es`) | Task-scoped event-publishing context |
+//! | [`rate_limiter::GetId`] | Identity-key trait for [`RateLimiter`](crate::middleware::RateLimiter) |
+//! | [`context::Context`] / [`GetId`] | Task-scoped event-publishing context, and the trait that finds the acting user's UUID |
+//!
+//! Note there are two traits named `GetId`: [`GetId`] (this module's root, `get_id() -> Uuid`)
+//! is used by [`ReadContext`](crate::middleware::ReadContext), while [`rate_limiter::GetId`]
+//! (associated `Id` type, `id()`) is used by `RateLimiter`.
 
 mod claims;
 #[cfg(feature = "jwt")]

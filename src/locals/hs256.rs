@@ -36,9 +36,10 @@ pub struct HS256Signer {
 impl HS256Signer {
     /// Create a new `HS256Signer` that signs tokens for `aud` using `secret`.
     ///
-    /// `aud` is the audience string embedded in every signed token and
-    /// required to match during validation. `secret` is the HMAC shared
-    /// secret; keep it private.
+    /// `aud` is the audience that validation requires every token's `aud` claim to contain
+    /// (it is not injected into tokens you sign; set it in your claims). `secret` is the
+    /// HMAC shared secret; keep it private. Note the argument order is the reverse of
+    /// [`RS256Signer::new`](crate::locals::RS256Signer::new).
     pub fn new(aud: String, secret: String) -> Self {
         let mut vald = Validation::new(Algorithm::HS256);
         vald.set_audience(&[aud]);

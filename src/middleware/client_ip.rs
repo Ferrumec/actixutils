@@ -7,11 +7,33 @@ use actix_web::{
 use futures_util::future::{LocalBoxFuture, Ready, ready};
 use std::{net::IpAddr, rc::Rc};
 
+/// Middleware factory that resolves the client's real IP address and makes it available
+/// through the [`ClientIp`] extractor.
+///
+/// * If the direct peer is **not** in a trusted proxy network, its address is used and any
+///   `X-Forwarded-For` header is ignored, so clients can't spoof their address.
+/// * If the peer **is** trusted, `X-Forwarded-For` is read from right to left and the first
+///   address that is not itself a trusted proxy is used. If every entry is trusted, the
+///   leftmost entry is used; if the header is missing or unparseable, the peer address is used.
+///
+/// If the connection has no peer address, nothing is inserted and the [`ClientIp`] extractor
+/// fails with `500`.
+///
+/// # Example
+/// ```rust,no_run
+/// use actixutils::locals::ProxyConfig;
+/// use actixutils::middleware::ClientIpMiddleware;
+/// use actix_web::App;
+///
+/// let proxies = ProxyConfig::new(vec!["10.0.0.0/8".parse().unwrap()]);
+/// App::new().wrap(ClientIpMiddleware::new(proxies));
+/// ```
 pub struct ClientIpMiddleware {
     config: Rc<ProxyConfig>,
 }
 
 impl ClientIpMiddleware {
+    /// Create the middleware with the set of trusted proxy networks.
     pub fn new(config: ProxyConfig) -> Self {
         Self {
             config: Rc::new(config),
@@ -38,6 +60,7 @@ where
     }
 }
 
+/// The inner service produced by [`ClientIpMiddleware`].
 pub struct ClientIpMiddlewareService<S> {
     service: Rc<S>,
     config: Rc<ProxyConfig>,

@@ -1,13 +1,19 @@
-//! Cookie-based, server-side session storage.
+//! Cookie-based, server-side session storage that creates sessions on demand.
 //!
-//! This is the crate's built-in session mechanism: [`SessionMiddleware`] resolves a
+//! [`SessionMiddleware`] resolves a
 //! session cookie to a value of type `T` on each request, exposes it to handlers via
 //! the [`Session<T>`] extractor, and persists any changes back to a caller-supplied
-//! [`Store`](ferrumec::Store) after the response is produced.
+//! [`Store`](ferrumec::Store) after the response is produced. `T` must be `Default + Clone`.
+//!
+//! For sessions that must already exist, see
+//! [`RequiredSession`](super::RequiredSession) or [`SessionMiddleware::required`].
+//!
+//! The cookie it issues has `Path=/` and `HttpOnly`, but no `Secure` or `SameSite` attribute.
 //!
 //! # Example
 //! ```ignore
-//! use actixutils::middleware::{Session, SessionMiddleware};
+//! use actixutils::extractors::Session;
+//! use actixutils::middleware::SessionMiddleware;
 //! use actix_web::{web, App, HttpResponse};
 //! use std::sync::Arc;
 //!
@@ -74,6 +80,9 @@ impl<Sess> SessionMiddleware<Sess> {
     ///
     /// A request with no session cookie, or one that fails to parse as a `Uuid`,
     /// causes the middleware to return `401 Unauthorized` before the handler runs.
+    ///
+    /// A well-formed cookie whose ID is not in the store is *not* rejected: it gets a default
+    /// session. Use [`RequiredSession`](super::RequiredSession) to reject unknown IDs too.
     pub fn required(store: Arc<dyn Store<Uuid, Sess>>) -> Self {
         Self {
             store,

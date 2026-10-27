@@ -1,9 +1,11 @@
 [package]
 name = "actixutils"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "Reusable middleware and request utilities for Actix Web"
 license = "MIT"
+readme = "README.md"
+rust-version = "1.85"
 repository = "https://github.com/Ferrumec/actixutils"
 keywords = [
     "actix-web",
@@ -37,3 +39,6 @@ ferrumec = "0.5"
 
 [features]
 jwt = ["jsonwebtoken"]
+
+[package.metadata.docs.rs]
+all-features = true

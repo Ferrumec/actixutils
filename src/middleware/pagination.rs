@@ -9,6 +9,9 @@
 //!
 //! Missing parameters default to `page = 0` and `limit = 100`.
 //!
+//! `limit` is **not** capped, and [`Pagination::offset`] is `page * limit` in `u32`. Clamp both
+//! before using them in a query.
+//!
 //! # Example
 //! ```rust,no_run
 //! use actixutils::middleware::PaginationMiddleware;

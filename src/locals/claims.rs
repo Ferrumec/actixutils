@@ -81,6 +81,10 @@ impl Authority {
     /// Permissions are addressed by a zero-based index into the bitmask:
     /// bit 0 → `1`, bit 1 → `2`, bit 2 → `4`, …
     ///
+    /// # Panics
+    /// `perm_id` must be less than 128. Larger values overflow the shift and panic in debug
+    /// builds.
+    ///
     /// # Example
     /// ```rust
     /// # use actixutils::locals::Authority;

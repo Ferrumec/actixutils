@@ -21,7 +21,7 @@ categories = [
 ]
 
 [dependencies]
-actix-web = "4.12.1"
+actix-web = { version = "4.12.1", default-features = false, features = ["cookies", "macros"] }
 anyhow = "1.0.102"
 async-trait = "0.1.89"
 bytes = "1.11.1"
